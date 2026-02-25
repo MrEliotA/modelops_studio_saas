@@ -16,37 +16,37 @@ This document describes the current MVP architecture and the intended production
 
 ```mermaid
 graph TD
-  UI[Internal Panel / UI] -->|HTTPS| EDGE[API Gateway (Envoy Gateway) / Edge boundary]
-  EDGE -->|tenant-aware routing + identity headers| BFF[control-plane-api]
+  UI["Internal Panel / UI"] -->|HTTPS| EDGE["API Gateway (Envoy Gateway) / Edge boundary"]
+  EDGE -->|tenant-aware routing + identity headers| BFF["control-plane-api"]
 
   BFF --> DB[(Postgres)]
   BFF --> NATS[(NATS JetStream)]
 
-  BFF --> TPL[template-service (catalog)]
-  BFF --> REG[registry-service]
+  BFF --> TPL["template-service (catalog)"]
+  BFF --> REG["registry-service"]
   REG --> OBJ[(S3-compatible Artifact Store)]
 
   subgraph Workers
-    RO[run-orchestrator]
-    DW[deployment-worker]
-    TW[training-worker]
+    RO["run-orchestrator"]
+    DW["deployment-worker"]
+    TW["training-worker"]
   end
 
   NATS --> RO
   NATS --> DW
   NATS --> TW
 
-  RO -->|KFP run submission| KFP[Kubeflow Pipelines]
-  DW --> KS[KServe]
-  KS --> IS[InferenceService]
-  IS --> GPU[GPU node pool]
+  RO -->|KFP run submission| KFP["Kubeflow Pipelines"]
+  DW --> KS["KServe"]
+  KS --> IS["InferenceService"]
+  IS --> GPU["GPU node pool"]
 ```
 
 ## Run lifecycle (YAML-only pipelines)
 
 ```mermaid
 sequenceDiagram
-  participant U as User (UI)
+  participant U as "User (UI)"
   participant B as control-plane-api
   participant R as run-service
   participant N as NATS JetStream
