@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-scheduler-worker
+  namespace: mlops-system
+spec:
+  # replicas=1 is intentional. The advisory lock means only one instance
+  # ever does work; extra replicas idle at 100% and make the HPA story
+  # meaningless. For HA use replicas=2 — the lock ensures only one is active.
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gpu-scheduler-worker
+  template:
+    metadata:
+      labels:
+        app: gpu-scheduler-worker
+    spec:
+      containers:
+        - name: worker
+          image: ghcr.io/yourorg/gpu-scheduler-worker:latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: mlops-env }
+            - secretRef:    { name: mlops-secrets }
+          env:
+            - name: T4_SHARED_SLOTS
+              value: "8"
+            - name: T4_EXCLUSIVE_SLOTS
+              value: "1"
+            - name: MIG_TOTAL_SLOTS
+              value: "0"
+            - name: SCHEDULER_TICK_SECONDS
+              value: "0.5"
+            - name: DISPATCH_TIMEOUT_SECONDS
+              value: "120"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 10000
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            exec:
+              command: [cat, /tmp/scheduler-ready]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: [cat, /tmp/scheduler-heartbeat]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        fsGroup: 10000
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: tmp
+          emptyDir: {}

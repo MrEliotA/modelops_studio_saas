@@ -1,0 +1,100 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: control-plane-api-tls
+  namespace: mlops-system
+spec:
+  commonName: control-plane-api.mlops-system.svc.cluster.local
+  dnsNames:
+  - control-plane-api.mlops-system.svc.cluster.local
+  - control-plane-api.mlops-system.svc
+  - control-plane-api
+  issuerRef:
+    kind: ClusterIssuer
+    name: mlops-ca-issuer
+  secretName: control-plane-api-tls
+
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: artifact-service-tls
+  namespace: mlops-system
+spec:
+  commonName: artifact-service.mlops-system.svc.cluster.local
+  dnsNames:
+  - artifact-service.mlops-system.svc.cluster.local
+  - artifact-service.mlops-system.svc
+  - artifact-service
+  issuerRef:
+    kind: ClusterIssuer
+    name: mlops-ca-issuer
+  secretName: artifact-service-tls
+
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: deployment-service-tls
+  namespace: mlops-system
+spec:
+  commonName: deployment-service.mlops-system.svc.cluster.local
+  dnsNames:
+  - deployment-service.mlops-system.svc.cluster.local
+  - deployment-service.mlops-system.svc
+  - deployment-service
+  issuerRef:
+    kind: ClusterIssuer
+    name: mlops-ca-issuer
+  secretName: deployment-service-tls
+
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: feature-store-service-tls
+  namespace: mlops-system
+spec:
+  commonName: feature-store-service.mlops-system.svc.cluster.local
+  dnsNames:
+  - feature-store-service.mlops-system.svc.cluster.local
+  - feature-store-service.mlops-system.svc
+  - feature-store-service
+  issuerRef:
+    kind: ClusterIssuer
+    name: mlops-ca-issuer
+  secretName: feature-store-service-tls
+
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: gpu-jobs-service-tls
+  namespace: mlops-system
+spec:
+  commonName: gpu-jobs-service.mlops-system.svc.cluster.local
+  dnsNames:
+  - gpu-jobs-service.mlops-system.svc.cluster.local
+  - gpu-jobs-service.mlops-system.svc
+  - gpu-jobs-service
+  issuerRef:
+    kind: ClusterIssuer
+    name: mlops-ca-issuer
+  secretName: gpu-jobs-service-tls
+
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: registry-service-tls
+  namespace: mlops-system
+spec:
+  commonName: registry-service.mlops-system.svc.cluster.local
+  dnsNames:
+  - registry-service.mlops-system.svc.cluster.local
+  - registry-service.mlops-system.svc
+  - registry-service
+  issuerRef:
+    kind: ClusterIssuer
+    name: mlops-ca-issuer
+  secretName: registry-service-tls

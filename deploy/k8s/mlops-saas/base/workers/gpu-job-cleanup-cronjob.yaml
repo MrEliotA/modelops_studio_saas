@@ -1,0 +1,52 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gpu-job-cleanup
+  namespace: mlops-system
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - args:
+            - '
+
+              # Delete succeeded jobs older than 1 hour
+
+              kubectl delete jobs -n mlops-system   -l mlops-saas.io/gpu-job=true   --field-selector
+              status.successful=1   $(kubectl get jobs -n mlops-system -l mlops-saas.io/gpu-job=true     --field-selector
+              status.successful=1 -o json |     jq -r ''.items[] | select(.status.completionTime
+              | fromdateiso8601 < (now - 3600)) | .metadata.name'')
+
+
+              # Delete failed jobs older than 24 hours
+
+              kubectl delete jobs -n mlops-system   -l mlops-saas.io/gpu-job=true   --field-selector
+              status.failed=1   $(kubectl get jobs -n mlops-system -l mlops-saas.io/gpu-job=true     --field-selector
+              status.failed=1 -o json |     jq -r ''.items[] | select(.status.completionTime
+              | fromdateiso8601 < (now - 86400)) | .metadata.name'')
+
+              '
+            command:
+            - /bin/bash
+            - -c
+            image: bitnami/kubectl:1.28
+            name: cleanup
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                - ALL
+              readOnlyRootFilesystem: true
+              runAsNonRoot: true
+              runAsUser: 10000
+          restartPolicy: OnFailure
+          securityContext:
+            fsGroup: 10000
+            runAsNonRoot: true
+            runAsUser: 10000
+            seccompProfile:
+              type: RuntimeDefault
+          serviceAccountName: gpu-job-launcher
+  schedule: '*/15 * * * *'

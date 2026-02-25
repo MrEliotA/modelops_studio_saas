@@ -1,0 +1,548 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# MLOps Platform — unified Docker Compose
+#
+# Includes: infrastructure, all platform services, workers, and Feast
+#           feature-store servers (multi-tenant).
+#
+# Usage:
+#   docker compose up -d              # start everything
+#   docker compose up -d core         # start infra only (profile: core)
+#   docker compose --profile feast up # start with Feast servers
+#
+# Profiles:
+#   (none / default)  all services
+#   feast             Feast feature-server per tenant
+# ─────────────────────────────────────────────────────────────────────────────
+
+x-common-env: &common-env
+  DATABASE_URL:          postgresql://postgres:postgres@postgres:5432/mlops
+  NATS_URL:              nats://nats:4222
+  MINIO_ENDPOINT:        http://minio:9000
+  AWS_ACCESS_KEY_ID:     minioadmin
+  AWS_SECRET_ACCESS_KEY: minioadmin
+  S3_REGION:             us-east-1
+  OTEL_ENABLED:          "false"
+  LOG_LEVEL:             INFO
+
+x-feast-env: &feast-env
+  FEAST_PG_HOST:     postgres
+  FEAST_PG_PORT:     "5432"
+  FEAST_PG_DATABASE: feast
+  FEAST_PG_USER:     feast
+  FEAST_PG_PASSWORD: feast
+  FEAST_REDIS_URL:   redis:6379
+
+x-svc-defaults: &svc-defaults
+  restart: unless-stopped
+  networks: [mlops]
+
+x-worker-defaults: &worker-defaults
+  restart: unless-stopped
+  networks: [mlops]
+  depends_on:
+    postgres: { condition: service_healthy }
+    nats:     { condition: service_healthy }
+
+# ─── Infrastructure ───────────────────────────────────────────────────────────
+services:
+  postgres:
+    <<: *svc-defaults
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER:     postgres
+      POSTGRES_PASSWORD: postgres
+      # mlops DB created by default; feast DB initialised by init script below
+      POSTGRES_DB:       mlops
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations:/migrations:ro
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d mlops"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  minio:
+    <<: *svc-defaults
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER:     minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+
+  # One-shot init that waits for MinIO and creates the buckets the platform expects.
+  # This avoids fragile in-container healthchecks (the minio/minio image does not include `mc`).
+  minio-bootstrap:
+    <<: *svc-defaults
+    image: minio/mc:latest
+    depends_on:
+      minio: { condition: service_started }
+    environment:
+      MINIO_ROOT_USER:     minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    entrypoint: ["/bin/sh","-lc"]
+    command: |
+      set -e
+      echo "==> waiting for MinIO..."
+      until mc alias set local http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null 2>&1; do
+        sleep 1
+      done
+      echo "==> creating buckets (mlflow, mlops-artifacts, rag-docs)..."
+      mc mb --ignore-existing local/mlflow local/mlops-artifacts local/rag-docs
+      echo "MinIO bootstrap complete."
+    restart: "on-failure"
+
+  nats:
+    <<: *svc-defaults
+    image: nats:2.12-alpine
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    healthcheck:
+      test: ["CMD", "nats-server", "--help"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  redis:
+    # Shared by Feast feature-store servers (online store).
+    <<: *svc-defaults
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  nats-bootstrap:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: deploy/nats-bootstrap/Dockerfile
+    depends_on:
+      nats: { condition: service_healthy }
+    environment:
+      NATS_URL: nats://nats:4222
+    restart: on-failure
+
+  mlflow:
+    <<: *svc-defaults
+    image: ghcr.io/mlflow/mlflow:latest
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio:    { condition: service_started }
+      minio-bootstrap: { condition: service_completed_successfully }
+    environment:
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID:      minioadmin
+      AWS_SECRET_ACCESS_KEY:  minioadmin
+    command: >
+      mlflow server
+      --host 0.0.0.0
+      --port 5000
+      --backend-store-uri postgresql://postgres:postgres@postgres:5432/mlops
+      --default-artifact-root s3://mlflow/
+    ports:
+      - "5000:5000"
+    healthcheck:
+      # Avoid depending on curl/wget availability in the image; just check the port is open.
+      test: ["CMD", "python", "-c", "import socket; s=socket.create_connection(('127.0.0.1',5000),2); s.close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Optional OTEL collector — enable with OTEL_ENABLED=true per service
+  otel-collector:
+    <<: *svc-defaults
+    image: otel/opentelemetry-collector-contrib:latest
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./deploy/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+      - "8888:8888"
+
+# ─── API Services ─────────────────────────────────────────────────────────────
+  control-plane-api:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/control-plane-api/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: *common-env
+    ports:
+      - "8000:8000"
+
+  template-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/template-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+      nats:     { condition: service_healthy }
+    environment:
+      <<: *common-env
+    ports:
+      - "8001:8000"
+
+  run-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/run-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+      nats:     { condition: service_healthy }
+    environment:
+      <<: *common-env
+    ports:
+      - "8002:8000"
+
+  registry-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/registry-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+      nats:     { condition: service_healthy }
+      mlflow:   { condition: service_healthy }
+    environment:
+      <<: *common-env
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    ports:
+      - "8003:8000"
+
+  artifact-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/artifact-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio:    { condition: service_started }
+      minio-bootstrap: { condition: service_completed_successfully }
+    environment:
+      <<: *common-env
+    ports:
+      - "8004:8000"
+
+  metering-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/metering-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+      nats:     { condition: service_healthy }
+    environment:
+      <<: *common-env
+    ports:
+      - "8005:8000"
+
+  training-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/training-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+      nats:     { condition: service_healthy }
+    environment:
+      <<: *common-env
+      COMPUTE_PROFILES_PATH: /app/config/compute_profiles.yaml
+    ports:
+      - "8006:8000"
+
+  deployment-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/deployment-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+      nats:     { condition: service_healthy }
+    environment:
+      <<: *common-env
+      # Simulate K8s deploys locally; switch to k8s when pointing at a real cluster
+      DEPLOY_MODE: simulate
+    ports:
+      - "8007:8000"
+
+  gpu-jobs-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/gpu-jobs-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+      nats:     { condition: service_healthy }
+    environment:
+      <<: *common-env
+    ports:
+      - "8020:8000"
+
+  llm-embeddings-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/llm-embeddings-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: *common-env
+      EMBEDDINGS_PROVIDER: hash
+      EMBEDDINGS_DIM:      "1536"
+    ports:
+      - "8010:8000"
+
+  llm-rag-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/llm-rag-service/Dockerfile
+    depends_on:
+      postgres:              { condition: service_healthy }
+      minio:                 { condition: service_started }
+      minio-bootstrap:        { condition: service_completed_successfully }
+      llm-embeddings-service: { condition: service_started }
+    environment:
+      <<: *common-env
+      EMBEDDINGS_URL:       http://llm-embeddings-service:8000/api/v1/embeddings
+      RAG_EMBEDDING_MODEL:  local-hash-v1
+    ports:
+      - "8011:8000"
+
+  feature-store-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/feature-store-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: *common-env
+    ports:
+      - "8012:8000"
+
+  stream-ingest-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/stream-ingest-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+      nats:     { condition: service_healthy }
+    environment:
+      <<: *common-env
+    ports:
+      - "8013:8000"
+
+  llm-eval-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/llm-eval-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: *common-env
+    ports:
+      - "8014:8000"
+
+  llm-labeling-service:
+    <<: *svc-defaults
+    build:
+      context: .
+      dockerfile: services/llm-labeling-service/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: *common-env
+    ports:
+      - "8015:8000"
+
+# ─── Workers ─────────────────────────────────────────────────────────────────
+  run-orchestrator:
+    <<: *worker-defaults
+    build:
+      context: .
+      dockerfile: workers/run-orchestrator/Dockerfile
+    environment:
+      <<: *common-env
+
+  training-worker:
+    <<: *worker-defaults
+    build:
+      context: .
+      dockerfile: workers/training-worker/Dockerfile
+    depends_on:
+      postgres: { condition: service_healthy }
+      nats:     { condition: service_healthy }
+      mlflow:   { condition: service_healthy }
+    environment:
+      <<: *common-env
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+
+  deploy-worker:
+    <<: *worker-defaults
+    build:
+      context: .
+      dockerfile: workers/deploy-worker/Dockerfile
+    environment:
+      <<: *common-env
+      DEPLOY_MODE: simulate
+
+  metering-worker:
+    <<: *worker-defaults
+    build:
+      context: .
+      dockerfile: workers/metering-worker/Dockerfile
+    environment:
+      <<: *common-env
+
+  gpu-scheduler-worker:
+    # Standalone scheduler — only one instance does work (advisory lock).
+    # replicas=1 intentional; scale to 2 for HA standby.
+    <<: *worker-defaults
+    build:
+      context: .
+      dockerfile: workers/gpu-scheduler-worker/Dockerfile
+    environment:
+      <<: *common-env
+      T4_SHARED_SLOTS:          "8"
+      T4_EXCLUSIVE_SLOTS:       "1"
+      MIG_TOTAL_SLOTS:          "0"
+      SCHEDULER_TICK_SECONDS:   "0.5"
+      DISPATCH_TIMEOUT_SECONDS: "120"
+
+  gpu-dispatcher-t4-shared:
+    <<: *worker-defaults
+    build:
+      context: .
+      dockerfile: workers/gpu-runner/Dockerfile
+    depends_on:
+      postgres:             { condition: service_healthy }
+      nats:                 { condition: service_healthy }
+      gpu-scheduler-worker: { condition: service_started }
+    environment:
+      <<: *common-env
+      GPU_POOL:           t4
+      GPU_CLASS:          shared
+      GPU_EXECUTION_MODE: direct
+      GPU_EXECUTOR:       simulate
+      NATS_DURABLE:       gpu-dispatcher-t4-shared
+
+  gpu-dispatcher-t4-exclusive:
+    <<: *worker-defaults
+    build:
+      context: .
+      dockerfile: workers/gpu-runner/Dockerfile
+    depends_on:
+      postgres:             { condition: service_healthy }
+      nats:                 { condition: service_healthy }
+      gpu-scheduler-worker: { condition: service_started }
+    environment:
+      <<: *common-env
+      GPU_POOL:           t4
+      GPU_CLASS:          exclusive
+      GPU_EXECUTION_MODE: direct
+      GPU_EXECUTOR:       simulate
+      NATS_DURABLE:       gpu-dispatcher-t4-exclusive
+
+  stream-feast-writer:
+    <<: *worker-defaults
+    build:
+      context: .
+      dockerfile: workers/stream-feast-writer/Dockerfile
+    depends_on:
+      nats:                 { condition: service_healthy }
+      feature-store-service: { condition: service_started }
+    environment:
+      <<: *common-env
+      FEATURE_STORE_SERVICE_URL: http://feature-store-service:8000
+      PUSH_SOURCE_NAME:          driver_stats_push_source
+      PUSH_TO:                   online
+
+# ─── Feast Feature Servers (multi-tenant) ─────────────────────────────────────
+#
+#  Both servers share the single postgres instance (separate schemas: tenant_a /
+#  tenant_b) and the shared redis online-store — no second postgres needed.
+#
+#  Start with:  docker compose --profile feast up
+#
+  feast-feature-server-tenant-a:
+    <<: *svc-defaults
+    profiles: [feast]
+    image: feastdev/feature-server:0.58.0
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+    environment:
+      <<: *feast-env
+      FEAST_PG_SCHEMA: tenant_a
+    volumes:
+      - ./integrations/feast/tenants/tenant-a/feature_repo:/feature_repo:ro
+    command:
+      - sh
+      - -c
+      - |
+        psql postgresql://feast:feast@postgres:5432/feast \
+          -c 'CREATE SCHEMA IF NOT EXISTS tenant_a;' && \
+        feast -c /feature_repo apply && \
+        feast serve -h 0.0.0.0 -p 6566 -c /feature_repo
+    ports:
+      - "6566:6566"
+
+  feast-feature-server-tenant-b:
+    <<: *svc-defaults
+    profiles: [feast]
+    image: feastdev/feature-server:0.58.0
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+    environment:
+      <<: *feast-env
+      FEAST_PG_SCHEMA: tenant_b
+    volumes:
+      - ./integrations/feast/tenants/tenant-b/feature_repo:/feature_repo:ro
+    command:
+      - sh
+      - -c
+      - |
+        psql postgresql://feast:feast@postgres:5432/feast \
+          -c 'CREATE SCHEMA IF NOT EXISTS tenant_b;' && \
+        feast -c /feature_repo apply && \
+        feast serve -h 0.0.0.0 -p 6566 -c /feature_repo
+    ports:
+      - "6567:6566"
+
+# ─── Networks & Volumes ───────────────────────────────────────────────────────
+networks:
+  mlops:
+    driver: bridge
+
+volumes:
+  pgdata:
+  miniodata:
+  redisdata:

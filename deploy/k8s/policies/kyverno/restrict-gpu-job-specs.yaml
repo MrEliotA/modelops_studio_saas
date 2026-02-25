@@ -1,0 +1,52 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: restrict-gpu-job-specs
+spec:
+  background: true
+  rules:
+  - match:
+      any:
+      - resources:
+          kinds:
+          - Job
+          namespaces:
+          - mlops-system
+          selector:
+            matchLabels:
+              mlops-saas.io/gpu-job: 'true'
+    name: deny-privileged-gpu-jobs
+    validate:
+      message: GPU jobs cannot request privileged mode
+      pattern:
+        spec:
+          template:
+            spec:
+              =(securityContext):
+                privileged: false
+              containers:
+              - =(securityContext):
+                  allowPrivilegeEscalation: false
+                  privileged: false
+  - match:
+      any:
+      - resources:
+          kinds:
+          - Job
+          namespaces:
+          - mlops-system
+          selector:
+            matchLabels:
+              mlops-saas.io/gpu-job: 'true'
+    name: require-gpu-resource-limits
+    validate:
+      message: GPU jobs must have resource limits
+      pattern:
+        spec:
+          template:
+            spec:
+              containers:
+              - resources:
+                  limits:
+                    nvidia.com/gpu: ?*
+  validationFailureAction: Enforce

@@ -1,0 +1,22 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: rate-limit-policy
+  namespace: mlops-system
+spec:
+  rateLimit:
+    global:
+      rules:
+      - clientSelectors:
+        - headers:
+          - name: x-tenant-id
+            type: Distinct
+        limit:
+          requests: 100
+          unit: Minute
+    type: Global
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: mlops-gateway
+    namespace: api-gateway

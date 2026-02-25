@@ -1,0 +1,82 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: control-plane-api-pdb
+  namespace: mlops-system
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: control-plane-api
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: artifact-service-pdb
+  namespace: mlops-system
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: artifact-service
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: deployment-service-pdb
+  namespace: mlops-system
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: deployment-service
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: feature-store-service-pdb
+  namespace: mlops-system
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: feature-store-service
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gpu-jobs-service-pdb
+  namespace: mlops-system
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: gpu-jobs-service
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: registry-service-pdb
+  namespace: mlops-system
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: registry-service
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: training-service-pdb
+  namespace: mlops-system
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: training-service

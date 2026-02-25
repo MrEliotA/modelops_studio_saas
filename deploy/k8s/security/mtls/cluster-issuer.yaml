@@ -1,0 +1,7 @@
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: mlops-ca-issuer
+spec:
+  ca:
+    secretName: mlops-ca-key-pair
