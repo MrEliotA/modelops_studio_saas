@@ -18,8 +18,8 @@ This platform combines modern open-source tools for:
 
 ```mermaid
 graph TD
-  UI[Internal Panel / UI] -->|HTTPS| EDGE[API Gateway (Envoy Gateway) / Edge]
-  EDGE -->|tenant-aware routing| BFF[control-plane-api (BFF)]
+  UI["Internal Panel / UI"] -->|HTTPS| EDGE["API Gateway (Envoy Gateway) / Edge"]
+  EDGE -->|tenant-aware routing| BFF["control-plane-api (BFF)"]
 
   BFF --> DB[(Postgres)]
   BFF --> NATS[(NATS JetStream)]
@@ -47,7 +47,7 @@ graph TD
   REG --> OBJ[(S3-compatible Artifact Store)]
 
   %% Templates
-  BFF --> TPL[template-service (catalog)]
+  BFF --> TPL["template-service (catalog)"]
 ```
 
 ### Edge / Auth options
